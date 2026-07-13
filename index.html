@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>クラウドコスト 比較 計算機</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { background: #0f172a; }
+  .cheapest { border: 2px solid #22c55e; position: relative; }
+  .cheapest::after { content: '最安値'; position: absolute; top: -10px; left: 50%; transform: translateX(-50%);
+    background: #22c55e; color: white; font-size: 11px; font-weight: bold; padding: 1px 8px; border-radius: 10px; }
+  .provider-aws { border-left: 4px solid #FF9900; }
+  .provider-gcp { border-left: 4px solid #4285F4; }
+  .provider-azure { border-left: 4px solid #0078D4; }
+  .bar-fill { transition: width 0.5s ease; }
+  input[type=range] { accent-color: #6366f1; }
+</style>
+</head>
+<body class="min-h-screen text-white">
+<div class="max-w-4xl mx-auto px-4 py-8">
+  <header class="text-center mb-8">
+    <h1 class="text-2xl font-bold text-indigo-300">☁️ クラウドコスト 比較 計算機</h1>
+    <p class="text-slate-400 text-sm mt-1">EC2 / GCE / Azure VM 月額見積もり（2026年概算価格）</p>
+  </header>
+
+  <!-- Input panel -->
+  <div class="bg-slate-800 rounded-2xl p-6 mb-6">
+    <h2 class="font-semibold text-slate-200 mb-5">スペック指定</h2>
+    <div class="grid sm:grid-cols-2 gap-6">
+      <!-- vCPU -->
+      <div>
+        <label class="text-sm text-slate-400 block mb-2" for="vcpu-range">
+          vCPU: <span class="text-white font-bold" id="vcpu-val">2</span> コア
+        </label>
+        <input type="range" id="vcpu-range" min="1" max="16" value="2" step="1"
+          class="w-full" oninput="updateVal('vcpu',this.value)" aria-label="vCPU数">
+        <div class="flex justify-between text-xs text-slate-500 mt-1"><span>1</span><span>4</span><span>8</span><span>16</span></div>
+      </div>
+      <!-- RAM -->
+      <div>
+        <label class="text-sm text-slate-400 block mb-2" for="ram-range">
+          RAM: <span class="text-white font-bold" id="ram-val">4</span> GB
+        </label>
+        <input type="range" id="ram-range" min="1" max="64" value="4" step="1"
+          class="w-full" oninput="updateVal('ram',this.value)" aria-label="RAM容量">
+        <div class="flex justify-between text-xs text-slate-500 mt-1"><span>1GB</span><span>16GB</span><span>32GB</span><span>64GB</span></div>
+      </div>
+      <!-- Storage -->
+      <div>
+        <label class="text-sm text-slate-400 block mb-2" for="storage-range">
+          SSDストレージ: <span class="text-white font-bold" id="storage-val">50</span> GB
+        </label>
+        <input type="range" id="storage-range" min="10" max="1000" value="50" step="10"
+          class="w-full" oninput="updateVal('storage',this.value)" aria-label="SSDストレージ容量">
+        <div class="flex justify-between text-xs text-slate-500 mt-1"><span>10GB</span><span>250GB</span><span>500GB</span><span>1TB</span></div>
+      </div>
+      <!-- Region -->
+      <div>
+        <label class="text-sm text-slate-400 block mb-2" for="region-select">リージョン</label>
+        <select id="region-select" onchange="calculate()"
+          class="w-full bg-slate-700 text-white px-4 py-2.5 rounded-xl border border-slate-600 focus:border-indigo-500 outline-none" aria-label="リージョン選択">
+          <option value="us">🇺🇸 US East (安価)</option>
+          <option value="jp" selected>🇯🇵 Japan (Tokyo)</option>
+          <option value="eu">🇪🇺 Europe (Frankfurt)</option>
+          <option value="ap">🌏 Asia Pacific (Singapore)</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="mt-5 flex gap-3">
+      <label class="flex items-center gap-2 cursor-pointer">
+        <input type="checkbox" id="reserved-toggle" onchange="calculate()" class="accent-indigo-500 w-4 h-4">
+        <span class="text-sm text-slate-300">1年予約 (Reserved/Committed) 比較を表示</span>
+      </label>
+    </div>
+  </div>
+
+  <!-- Matched instance types -->
+  <div class="bg-slate-800/60 rounded-2xl p-4 mb-5">
+    <h3 class="text-sm font-semibold text-slate-400 mb-3">マッチするインスタンスタイプ</h3>
+    <div id="instance-matches" class="grid grid-cols-1 sm:grid-cols-3 gap-3"></div>
+  </div>
+
+  <!-- Cost comparison table -->
+  <div class="bg-slate-800 rounded-2xl p-6 mb-5">
+    <h2 class="font-semibold text-slate-200 mb-5">月額コスト比較</h2>
+    <div id="cost-cards" class="grid grid-cols-1 sm:grid-cols-3 gap-5 mb-5"></div>
+
+    <!-- Bar chart -->
+    <div id="bar-chart" class="space-y-3"></div>
+  </div>
+
+  <!-- Detail table -->
+  <div class="bg-slate-800 rounded-2xl p-6 mb-5">
+    <h2 class="font-semibold text-slate-200 mb-4">コスト内訳</h2>
+    <div class="overflow-x-auto">
+      <table class="w-full text-sm">
+        <thead>
+          <tr class="border-b border-slate-700 text-slate-400 text-xs">
+            <th class="text-left py-2 pr-4">項目</th>
+            <th class="text-right py-2 pr-4">🟠 AWS EC2</th>
+            <th class="text-right py-2 pr-4">🔵 GCP GCE</th>
+            <th class="text-right py-2">🔷 Azure VM</th>
+          </tr>
+        </thead>
+        <tbody id="detail-table"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Disclaimer -->
+  <div class="bg-slate-800/40 rounded-xl p-4 text-xs text-slate-500">
+    <strong class="text-slate-400">⚠️ 免責事項:</strong>
+    本ツールの価格は2026年概算値であり、実際の料金は変動します。正確な価格はAWS/GCP/Azure公式サイトでご確認ください。
+    データ転送料・OSライセンス・サポート料・割引契約等は含まれていません。
+  </div>
+</div>
+
+<script>
+// ======================== PRICING DATA (2026 approximate) ========================
+// Prices in USD per hour for on-demand, and multipliers for regions
+
+const REGION_MULTIPLIER = { us: 1.0, jp: 1.15, eu: 1.10, ap: 1.12 };
+
+// AWS EC2 instances (compute only, on-demand Linux)
+const AWS_INSTANCES = [
+  { name:'t3.micro',   vcpu:2,  ram:1,   hourly:0.0104 },
+  { name:'t3.small',   vcpu:2,  ram:2,   hourly:0.0208 },
+  { name:'t3.medium',  vcpu:2,  ram:4,   hourly:0.0416 },
+  { name:'t3.large',   vcpu:2,  ram:8,   hourly:0.0832 },
+  { name:'t3.xlarge',  vcpu:4,  ram:16,  hourly:0.1664 },
+  { name:'t3.2xlarge', vcpu:8,  ram:32,  hourly:0.3328 },
+  { name:'m5.large',   vcpu:2,  ram:8,   hourly:0.096  },
+  { name:'m5.xlarge',  vcpu:4,  ram:16,  hourly:0.192  },
+  { name:'m5.2xlarge', vcpu:8,  ram:32,  hourly:0.384  },
+  { name:'m5.4xlarge', vcpu:16, ram:64,  hourly:0.768  },
+  { name:'c5.large',   vcpu:2,  ram:4,   hourly:0.085  },
+  { name:'c5.xlarge',  vcpu:4,  ram:8,   hourly:0.170  },
+  { name:'c5.2xlarge', vcpu:8,  ram:16,  hourly:0.340  },
+  { name:'c5.4xlarge', vcpu:16, ram:32,  hourly:0.680  },
+  { name:'r5.large',   vcpu:2,  ram:16,  hourly:0.126  },
+  { name:'r5.xlarge',  vcpu:4,  ram:32,  hourly:0.252  },
+];
+
+// GCP GCE instances
+const GCP_INSTANCES = [
+  { name:'e2-micro',       vcpu:2,  ram:1,   hourly:0.0084 },
+  { name:'e2-small',       vcpu:2,  ram:2,   hourly:0.0134 },
+  { name:'e2-medium',      vcpu:2,  ram:4,   hourly:0.0268 },
+  { name:'n2-standard-2',  vcpu:2,  ram:8,   hourly:0.0971 },
+  { name:'n2-standard-4',  vcpu:4,  ram:16,  hourly:0.1942 },
+  { name:'n2-standard-8',  vcpu:8,  ram:32,  hourly:0.3883 },
+  { name:'n2-standard-16', vcpu:16, ram:64,  hourly:0.7766 },
+  { name:'n2-highmem-2',   vcpu:2,  ram:16,  hourly:0.1310 },
+  { name:'n2-highmem-4',   vcpu:4,  ram:32,  hourly:0.2620 },
+  { name:'n2-highcpu-4',   vcpu:4,  ram:4,   hourly:0.1424 },
+  { name:'n2-highcpu-8',   vcpu:8,  ram:8,   hourly:0.2848 },
+  { name:'e2-standard-2',  vcpu:2,  ram:8,   hourly:0.0670 },
+  { name:'e2-standard-4',  vcpu:4,  ram:16,  hourly:0.1340 },
+  { name:'e2-standard-8',  vcpu:8,  ram:32,  hourly:0.2680 },
+  { name:'e2-standard-16', vcpu:16, ram:64,  hourly:0.5360 },
+];
+
+// Azure VM instances
+const AZURE_INSTANCES = [
+  { name:'B1ms',   vcpu:1,  ram:2,   hourly:0.0207 },
+  { name:'B2s',    vcpu:2,  ram:4,   hourly:0.0416 },
+  { name:'B2ms',   vcpu:2,  ram:8,   hourly:0.0832 },
+  { name:'B4ms',   vcpu:4,  ram:16,  hourly:0.1664 },
+  { name:'B8ms',   vcpu:8,  ram:32,  hourly:0.3328 },
+  { name:'B16ms',  vcpu:16, ram:64,  hourly:0.6656 },
+  { name:'D2s_v3', vcpu:2,  ram:8,   hourly:0.096  },
+  { name:'D4s_v3', vcpu:4,  ram:16,  hourly:0.192  },
+  { name:'D8s_v3', vcpu:8,  ram:32,  hourly:0.384  },
+  { name:'D16s_v3',vcpu:16, ram:64,  hourly:0.768  },
+  { name:'D2_v3',  vcpu:2,  ram:8,   hourly:0.094  },
+  { name:'D4_v3',  vcpu:4,  ram:16,  hourly:0.188  },
+  { name:'F2s_v2', vcpu:2,  ram:4,   hourly:0.085  },
+  { name:'F4s_v2', vcpu:4,  ram:8,   hourly:0.169  },
+  { name:'E2s_v3', vcpu:2,  ram:16,  hourly:0.126  },
+  { name:'E4s_v3', vcpu:4,  ram:32,  hourly:0.252  },
+];
+
+// Storage prices (per GB per month)
+const STORAGE_PRICES = {
+  aws: 0.10,   // EBS gp3
+  gcp: 0.08,   // SSD PD
+  azure: 0.096 // Managed SSD (P6)
+};
+
+// Reserved discount (approximate 1-year)
+const RESERVED_DISCOUNT = { aws: 0.40, gcp: 0.37, azure: 0.36 };
+
+const HOURS_PER_MONTH = 730;
+
+function findBestInstance(instances, vcpu, ram) {
+  // Find smallest instance that meets or exceeds requirements
+  const matches = instances
+    .filter(i => i.vcpu >= vcpu && i.ram >= ram)
+    .sort((a,b) => a.hourly - b.hourly);
+  return matches[0] || instances.sort((a,b) => b.vcpu - a.vcpu || b.ram - a.ram)[0];
+}
+
+let state = { vcpu: 2, ram: 4, storage: 50, region: 'jp' };
+let results = {};
+
+function updateVal(key, val) {
+  state[key] = parseInt(val);
+  document.getElementById(key+'-val').textContent = val;
+  calculate();
+}
+
+function calculate() {
+  state.region = document.getElementById('region-select').value;
+  const rm = REGION_MULTIPLIER[state.region];
+  const showReserved = document.getElementById('reserved-toggle').checked;
+
+  const awsInst = findBestInstance(AWS_INSTANCES, state.vcpu, state.ram);
+  const gcpInst = findBestInstance(GCP_INSTANCES, state.vcpu, state.ram);
+  const azureInst = findBestInstance(AZURE_INSTANCES, state.vcpu, state.ram);
+
+  function calcCosts(inst, provider) {
+    const computeMonthly = inst.hourly * HOURS_PER_MONTH * rm;
+    const storageMonthly = state.storage * STORAGE_PRICES[provider] * rm;
+    const totalOnDemand = computeMonthly + storageMonthly;
+    const totalReserved = computeMonthly * (1-RESERVED_DISCOUNT[provider]) + storageMonthly;
+    return { inst, computeMonthly, storageMonthly, totalOnDemand, totalReserved };
+  }
+
+  results = {
+    aws: calcCosts(awsInst, 'aws'),
+    gcp: calcCosts(gcpInst, 'gcp'),
+    azure: calcCosts(azureInst, 'azure')
+  };
+
+  // Instance matches
+  const matchesEl = document.getElementById('instance-matches');
+  const providerInfo = [
+    { key:'aws', label:'AWS EC2', color:'#FF9900', inst: awsInst },
+    { key:'gcp', label:'GCP GCE', color:'#4285F4', inst: gcpInst },
+    { key:'azure', label:'Azure VM', color:'#0078D4', inst: azureInst }
+  ];
+  matchesEl.innerHTML = providerInfo.map(p => `
+    <div class="bg-slate-700/60 rounded-xl p-3 text-center border-l-4" style="border-color:${p.color}">
+      <div class="text-xs text-slate-400 mb-1">${p.label}</div>
+      <div class="font-bold text-white font-mono">${p.inst.name}</div>
+      <div class="text-xs text-slate-400 mt-1">${p.inst.vcpu} vCPU / ${p.inst.ram}GB RAM</div>
+    </div>
+  `).join('');
+
+  // Cost cards
+  const totals = [results.aws.totalOnDemand, results.gcp.totalOnDemand, results.azure.totalOnDemand];
+  const minTotal = Math.min(...totals);
+
+  const providers = [
+    { key:'aws', label:'🟠 AWS EC2', color:'#FF9900', cls:'provider-aws' },
+    { key:'gcp', label:'🔵 GCP GCE', color:'#4285F4', cls:'provider-gcp' },
+    { key:'azure', label:'🔷 Azure VM', color:'#0078D4', cls:'provider-azure' }
+  ];
+
+  const cardsEl = document.getElementById('cost-cards');
+  cardsEl.innerHTML = providers.map(p => {
+    const r = results[p.key];
+    const isCheapest = Math.abs(r.totalOnDemand - minTotal) < 0.01;
+    return `
+      <div class="bg-slate-700 rounded-2xl p-5 ${p.cls} ${isCheapest ? 'cheapest' : ''} text-center mt-3">
+        <div class="font-semibold text-white mb-3">${p.label}</div>
+        <div class="text-3xl font-bold text-white mb-1">$${r.totalOnDemand.toFixed(2)}</div>
+        <div class="text-xs text-slate-400 mb-2">オンデマンド / 月</div>
+        ${showReserved ? `<div class="text-lg font-semibold text-green-400">$${r.totalReserved.toFixed(2)}</div>
+        <div class="text-xs text-slate-400">1年予約 / 月</div>
+        <div class="text-xs text-green-500 mt-1">約 ${(RESERVED_DISCOUNT[p.key]*100).toFixed(0)}% 割引</div>` : ''}
+      </div>
+    `;
+  }).join('');
+
+  // Bar chart
+  const maxTotal = Math.max(...totals);
+  const barEl = document.getElementById('bar-chart');
+  barEl.innerHTML = '<div class="text-xs text-slate-400 mb-2">コスト比較バー（月額オンデマンド）</div>' +
+    providers.map(p => {
+      const r = results[p.key];
+      const pct = maxTotal > 0 ? (r.totalOnDemand/maxTotal*100).toFixed(1) : 0;
+      return `
+        <div class="flex items-center gap-3">
+          <span class="text-xs text-slate-300 w-24 text-right">${p.label.split(' ')[1]}</span>
+          <div class="flex-1 bg-slate-700 rounded-full h-6 relative">
+            <div class="bar-fill h-6 rounded-full" style="width:${pct}%;background:${p.color}"></div>
+            <span class="absolute right-2 top-0.5 text-xs text-white font-semibold">$${r.totalOnDemand.toFixed(2)}</span>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+  // Detail table
+  const tbody = document.getElementById('detail-table');
+  const fmt = n => `$${n.toFixed(2)}`;
+  const rows = [
+    ['コンピュート (オンデマンド)', results.aws.computeMonthly, results.gcp.computeMonthly, results.azure.computeMonthly],
+    ['SSDストレージ', results.aws.storageMonthly, results.gcp.storageMonthly, results.azure.storageMonthly],
+    ['合計 (オンデマンド)', results.aws.totalOnDemand, results.gcp.totalOnDemand, results.azure.totalOnDemand],
+    ...(showReserved ? [
+      ['コンピュート (1年予約)', results.aws.computeMonthly*(1-RESERVED_DISCOUNT.aws), results.gcp.computeMonthly*(1-RESERVED_DISCOUNT.gcp), results.azure.computeMonthly*(1-RESERVED_DISCOUNT.azure)],
+      ['合計 (1年予約)', results.aws.totalReserved, results.gcp.totalReserved, results.azure.totalReserved],
+    ] : []),
+  ];
+  tbody.innerHTML = rows.map((r, i) => `
+    <tr class="border-b border-slate-700/50 ${i === rows.length-1 || (showReserved && i === 2) ? 'font-bold text-white bg-slate-700/20' : 'text-slate-300'}">
+      <td class="py-2 pr-4 text-slate-400">${r[0]}</td>
+      <td class="py-2 pr-4 text-right">${fmt(r[1])}</td>
+      <td class="py-2 pr-4 text-right">${fmt(r[2])}</td>
+      <td class="py-2 text-right">${fmt(r[3])}</td>
+    </tr>
+  `).join('');
+}
+
+// Init
+calculate();
+</script>
+</body>
+</html>
